@@ -111,6 +111,8 @@ h1{font-size:clamp(30px,4.4vw,48px);line-height:1.15;font-weight:700;text-decora
 .field ::placeholder{color:var(--ink-3);opacity:1}
 .field input[aria-invalid="true"]{border-color:var(--err);border-width:2px}
 .field .e{color:var(--err);font-size:14px;margin-top:5px}
+#f-code{text-transform:uppercase;letter-spacing:.06em}
+#f-code::placeholder{text-transform:none;letter-spacing:0}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
 .hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
 
@@ -488,6 +490,7 @@ const GUIDE = {
 const FIELDS = [
   { id: 'name', label: 'Full Name', type: 'text', auto: 'name' },
   { id: 'company', label: 'Company', type: 'text', auto: 'organization' },
+  { id: 'code', label: 'Incendio Code', type: 'text', auto: 'off', ph: 'The code you received from Incendio' },
   { id: 'industry', label: 'Industry', type: 'text', auto: 'off', ph: 'For example: retail, F&B, logistics' },
   { id: 'email', label: 'Email', type: 'email', auto: 'email' },
   { id: 'whatsapp', label: 'WhatsApp Number', type: 'tel', auto: 'tel', ph: 'For example: 081234567890' },
@@ -505,7 +508,7 @@ const groupPage = gi => gi + 3;
 const ptsLabel = n => `${n}<small>${n === 1 ? 'point' : 'points'}</small>`;
 
 // sent: null before sending, then 'ok', 'fail' or 'offline' (form not connected yet).
-const state = { page: 0, reached: 0, answers: {}, details: { name: '', company: '', industry: '', email: '', whatsapp: '' }, sending: false, done: false, sent: null };
+const state = { page: 0, reached: 0, answers: {}, details: { code: '', name: '', company: '', industry: '', email: '', whatsapp: '' }, sending: false, done: false, sent: null, codeOk: null };
 
 function readStore() { try { return JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); } catch (e) { return null; } }
 function writeStore() { try { localStorage.setItem(STORE_KEY, JSON.stringify({ page: state.page, reached: state.reached, answers: state.answers, details: state.details, done: state.done, sent: state.sent })); } catch (e) { /* storage unavailable */ } }
@@ -548,9 +551,10 @@ function detailsPage() {
   return `<section class="page" id="page-1" aria-labelledby="b-1" hidden>
     ${band(1, 'Your Details', 'Tell us who you are and where to reach you.')}
     <div class="form">
-      <div class="grid2">${f[0]}${f[1]}</div>
-      ${f[2]}
-      <div class="grid2">${f[3]}${f[4]}</div>
+      ${f[0]}
+      <div class="grid2">${f[1]}${f[2]}</div>
+      ${f[3]}
+      <div class="grid2">${f[4]}${f[5]}</div>
       <div class="hp" aria-hidden="true"><label for="f-website">Website</label><input id="f-website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
     </div>
     ${bar(1, 'Next')}
@@ -633,6 +637,7 @@ function showPage(p, focus) {
 }
 
 const VALIDATORS = {
+  code: v => v.trim().length >= 3 || 'Enter the code you received from Incendio.',
   name: v => v.trim().length >= 2 || 'Enter your full name.',
   company: v => v.trim().length >= 2 || 'Enter your company name.',
   industry: v => v.trim().length >= 2 || 'Enter your industry.',
@@ -675,8 +680,43 @@ function groupValid(gi) {
   return true;
 }
 
-function tryNext(p) {
-  if (p === 1 && !detailsValid()) return;
+// The Incendio Code is checked by the Apps Script (GET ?action=checkCode&code=...) against
+// the "Incendio Codes" sheet. The list of codes never reaches the browser.
+const normCode = v => String(v || '').trim().toUpperCase();
+let checkingCode = false;
+async function verifyCode() {
+  const code = normCode(state.details.code);
+  if (state.codeOk && state.codeOk === code) return true;
+  const input = $('f-code'), err = $('e-code');
+  let data = null;
+  try {
+    const res = await fetch(`${SCRIPT_URL}?action=checkCode&code=${encodeURIComponent(code)}`);
+    data = await res.json();
+  } catch (e) { data = null; }
+  const ok = !!(data && data.valid === true);
+  state.codeOk = ok ? code : null;
+  input.setAttribute('aria-invalid', String(!ok));
+  err.textContent = ok ? '' : data
+    ? 'This Incendio Code is not recognized. Check the code you received from Incendio.'
+    : 'We could not check your Incendio Code. Check your connection, then try again.';
+  err.hidden = ok;
+  return ok;
+}
+
+async function tryNext(p) {
+  if (p === 1) {
+    if (!detailsValid() || checkingCode) return;
+    const btn = document.querySelector('[data-next="1"]'), msg = $('msg-1');
+    checkingCode = true; btn.disabled = true; btn.textContent = 'Checking Code...';
+    const ok = await verifyCode();
+    checkingCode = false; btn.disabled = false; btn.textContent = 'Next';
+    if (!ok) {
+      msg.textContent = 'Please fix the highlighted fields.';
+      msg.hidden = false;
+      $('f-code').focus();
+      return;
+    }
+  }
   if (p >= 3 && p <= 4 && !groupValid(p - 3)) return;
   showPage(p + 1, true);
 }
@@ -818,7 +858,7 @@ function payload() {
   const d = state.details, r = computeScores(), scores = {};
   r.domains.forEach(x => { scores[x.name] = x.score; });
   r.aspects.forEach(x => { scores[x.name] = x.score; });
-  return { name: d.name.trim(), company: d.company.trim(), industry: d.industry.trim(), email: d.email.trim(), whatsapp: d.whatsapp.trim(), answers: state.answers, scores };
+  return { incendioCode: normCode(d.code), name: d.name.trim(), company: d.company.trim(), industry: d.industry.trim(), email: d.email.trim(), whatsapp: d.whatsapp.trim(), answers: state.answers, scores };
 }
 
 async function send() {
@@ -846,6 +886,7 @@ async function submit() {
   }
   const btn = $('submit'), msg = $('msg-' + LAST_Q);
   if ($('f-website').value) { state.sent = 'ok'; finish(); return; }
+  if (!(await verifyCode())) { showPage(1, true); $('msg-1').textContent = 'Please fix the highlighted fields.'; $('msg-1').hidden = false; return; }
   btn.disabled = true;
   btn.textContent = 'Sending...';
   msg.className = 'msg neutral';
@@ -923,6 +964,7 @@ function startOver() {
     const t = e.target;
     if (!t.id || !t.id.startsWith('f-') || t.id === 'f-website') return;
     state.details[t.id.slice(2)] = t.value;
+    if (t.id === 'f-code') state.codeOk = null;
     if (t.getAttribute('aria-invalid') === 'true') validateField(t.id.slice(2));
     writeStore();
   });
